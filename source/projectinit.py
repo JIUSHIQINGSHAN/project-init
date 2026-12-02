@@ -67,7 +67,7 @@ def parser() -> argparse.ArgumentParser:
     cli = argparse.ArgumentParser(prog="projectinit", description="项目初始化总入口。")
     commands = cli.add_subparsers(dest="action")
     for name in ("status", "context", "prepare", "tasks", "evidence"):
-        command = commands.add_parser(name, help={"status": "查看项目状态", "context": "输出项目摘要", "prepare": "补齐项目文件",
+        command = commands.add_parser(name, help={"status": "查看项目状态", "context": "输出项目摘要", "prepare": "补齐项目资料（含部署交接）",
                                                   "tasks": "只读列出任务，不自动接续", "evidence": "只读查看验证历史及适用条件"}[name])
         command.add_argument("--project", help="项目目录；省略时使用当前目录")
         if name == "prepare":
@@ -113,7 +113,7 @@ def main() -> int:
     if not args.action:
         return menu()
     if args.action == "about":
-        print("项目初始化：项目说明、开发约定、任务清单、工作记忆，以及 Claude Code、Codex、Pi、Hermes 的项目入口。")
+        print("项目初始化：项目说明、开发约定、任务清单、部署交接、工作记忆，以及 Claude Code、Codex、Pi、Hermes 的项目入口。")
         print("高频入口：projectinit status、projectinit context、projectinit prepare；Windows 可双击 项目初始化.cmd。")
         print("先预览；确认写入时携带 --apply 和预览返回的 --plan-id。")
         print("客户端组件盘点和基础技能在 dev-suite：" + CLIENT_SIDE)
@@ -179,7 +179,7 @@ def menu() -> int:
     print("不用记命令，按数字选择：\n")
     print("1. 查看这个项目的进度")
     print("2. 读取项目记忆摘要")
-    print("3. 给项目补齐基础文件")
+    print("3. 给项目补齐项目资料（含部署交接）")
     print("4. 接入一个 AI 客户端")
     print("5. 停用一个客户端配置的项目接入")
     print("0. 退出")

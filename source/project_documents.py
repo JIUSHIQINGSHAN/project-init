@@ -12,11 +12,13 @@ import re
 import stat
 
 
-ROLES = ('overview', 'development', 'tasks', 'rules')
+ROLES = ('overview', 'development', 'tasks', 'deployment', 'rules')
 KNOWN = {
     'overview': ('docs/project/OVERVIEW.md', 'README.md', 'README.MD', 'readme.md'),
     'development': ('docs/project/DEVELOPMENT.md', 'CONTRIBUTING.md', 'DEVELOPMENT.md'),
     'tasks': ('docs/project/TASKS.md', 'TASKS.md', 'TODO.md'),
+    'deployment': ('docs/project/DEPLOYMENT.md', 'DEPLOYMENT.md', 'DEPLOY.md',
+                   'docs/DEPLOYMENT.md', 'docs/DEPLOY.md', 'docs/deployment.md', 'docs/deploy.md'),
     'rules': ('AGENTS.md', 'AGENTS.override.md', 'CLAUDE.md', 'AGENTS.local.md', 'CLAUDE.local.md', 'HERMES.md', '.hermes.md',
               '.claude/CLAUDE.md', '.cursorrules'),
 }

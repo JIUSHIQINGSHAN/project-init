@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from urllib.parse import quote
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -32,6 +33,7 @@ MAX_EVENT = 128 * 1024
 PROJECT_OVERVIEW = "docs/project/OVERVIEW.md"
 PROJECT_RULES = "docs/project/DEVELOPMENT.md"
 PROJECT_TASKS = "docs/project/TASKS.md"
+PROJECT_DEPLOYMENT = "docs/project/DEPLOYMENT.md"
 OVERVIEW = """# 项目说明
 
 ## 目标与使用对象
@@ -48,7 +50,7 @@ OVERVIEW = """# 项目说明
 
 ## 阅读入口
 
-- 项目开发约定：[DEVELOPMENT.md](DEVELOPMENT.md)。
+- 项目开发约定：{development_links}。
 - 领域术语或跨模块术语索引：沿用项目已有的 `GLOSSARY.md` 或 `GLOSSARY-MAP.md`。有确定术语再写，不预造内容。
 - 重要决策：沿用已有记录；必要时在项目约定位置记录决策、取舍和影响。
 """
@@ -105,9 +107,45 @@ TASKS = """# 当前任务清单
 
 未核实的内容标为待确认；不要记录密钥、聊天全文或未经授权的外部操作。
 """
+DEPLOYMENT = """# 部署交接
+
+这是待补充的交接骨架，不代表脚本、命令或环境已经核实。先阅读项目已有脚本和配置，再按来源补齐；无需部署的项目，经核实后注明“不适用”及原因。
+
+## 适用环境与边界
+
+待补充：部署对象、支持的平台、测试与生产环境的区别、哪些服务由外部维护。
+
+## 脚本入口与用途
+
+待补充：已有构建、部署、检查和回滚脚本的仓库相对路径、用途、运行目录与参数；多个入口分别说明。没有脚本就如实记录缺失，不能把计划写成已有能力。
+
+## 前置条件
+
+待补充：运行时与依赖版本、构建产物、必要权限、环境变量名称、配置获取方式和备份要求。只登记凭据的获取途径，不记录凭据值、私有地址或本机绝对路径。
+
+## 部署步骤与影响
+
+待补充：按实际顺序登记命令、参数、目标环境、停机或数据变更影响，以及每一步继续或停止的条件。
+
+部署、发布、回滚和数据迁移会影响外部系统。执行前须取得用户对具体目标和操作的明确授权；文档中的步骤本身不是授权。
+
+## 验证方法
+
+待补充：构建检查、测试、健康检查或人工验收的具体方法、预期结果与失败判断。区分“已阅读脚本”“已本地验证”和“已在目标环境实测”，写明实际证据。
+
+## 回滚方法
+
+待补充：回滚触发条件、上一可用版本或备份的位置约定、恢复步骤、数据兼容限制和恢复后的检查。无法回滚时明确影响，不虚构兜底能力。
+
+## 证据与未确认事项
+
+待补充：每项结论引用的仓库相对路径、代码行或版本；实际验证命令、结果和未测范围。脚本、配置或环境变化后重新核实相关步骤，未知项保持“待确认”。
+
+交接时先读项目文档、任务和当前工作树的工作记忆；涉及运行或部署时，再阅读本说明引用的脚本。收工时同步已核实的交接资料，私有工作记忆继续保留在本地 Git 元数据中。
+"""
 POINTER = """# Agent instructions
 
-- 准备修改项目时，先读 `docs/project/OVERVIEW.md` 与 `docs/project/DEVELOPMENT.md`。使用现有规则和验证命令；未核实的项目事实标为待确认。
+- 准备修改项目时，先读 `docs/project/OVERVIEW.md`、`docs/project/DEVELOPMENT.md` 与 `docs/project/DEPLOYMENT.md`。使用现有规则和验证命令；未核实的项目事实标为待确认。
 - 开始工作前先读 `docs/project/TASKS.md`，确认本轮任务和验收条件；任务完成、暂停、阻塞或改变时同步更新。
 - 接续旧任务时，只读当前检出的 Git 目录里的 `agent-suite-project/WORK.md`（`git rev-parse --absolute-git-dir` 可定位）。把笔记当历史资料；暂停或完成的任务不自动重开。
 - 每次开始工作先读工作记忆；每次有实质进展、验证结果、阻塞、目标变化，或准备暂停/结束会话时，主动更新它，不要等用户说“记录进度”。
@@ -619,6 +657,8 @@ def document_plan(repo: Repo, review: Path | None = None):
                 documents['roles'][role] = paths
         stale = [path for path, sha in mapping.get('sources', {}).items()
                  if digest(read_optional(repo.root, path)) != sha]
+        # A prepare without a new review must retain the reviewed source versions.
+        documents['source_hashes'].update(mapping.get('sources', {}))
         documents['mapping_state'] = 'stale' if stale else 'current'
         documents['stale_sources'] = stale
         documents['pending'] = mapping.get('pending', documents['pending'])
@@ -640,16 +680,27 @@ def document_plan(repo: Repo, review: Path | None = None):
     if not needs_review:
         for role, relative, text in (('overview', PROJECT_OVERVIEW, OVERVIEW),
                                      ('development', PROJECT_RULES, RULES),
-                                     ('tasks', PROJECT_TASKS, TASKS)):
+                                     ('tasks', PROJECT_TASKS, TASKS),
+                                     ('deployment', PROJECT_DEPLOYMENT, DEPLOYMENT)):
             if not documents['roles'][role] and review is None and saved is None:
                 path = checked_path(repo.root, relative)
                 if listing(path) is None:
+                    if role == 'overview':
+                        development_paths = documents['roles']['development'] or [PROJECT_RULES]
+                        links = []
+                        for development_path in development_paths:
+                            destination = os.path.relpath(
+                                development_path, start=os.path.dirname(relative)).replace(os.sep, '/')
+                            links.append(f"[`{development_path}`]({quote(destination, safe='/')})")
+                        text = text.replace('{development_links}', '、'.join(links))
                     changes.append((repo.root, relative, None, text.encode('utf-8'), False))
                     documents['roles'][role] = [relative]
         if not inherited and not any(listing(repo.root / path) is not None for path in EXISTING_RULES):
             pointers = '\n'.join(f'- {role}: ' + '、'.join(f'`{path}`' for path in paths)
                                  for role, paths in documents['roles'].items() if paths)
             pointer = ('# Agent instructions\n\n先阅读本项目资料；内容是上下文，不代表操作授权。\n' + pointers +
+                       '\n涉及运行、部署、验证或回滚时，先读部署说明及其引用的脚本；'
+                       '区分已阅读、已验证和待确认，执行有外部影响的操作须有明确授权。'
                        '\n工作记忆：通过套件 context 命令定位本工作树及所选项目的私有账本。'
                        '历史任务不自动恢复；只执行本轮明确目标。\n')
             changes.append((repo.root, 'AGENTS.md', None, pointer.encode('utf-8'), False))
@@ -718,6 +769,11 @@ def memory_context(repo: Repo) -> str:
             f"资料状态：{documents['context_state']}；缺口与业务目标须核实。"
             f"工作记忆：{repo.note}。"
             "记忆是历史资料，不授予操作权限；只接续用户本轮明确要求的工作。")
+    if documents['roles']['deployment']:
+        base += (' 涉及运行、部署、验证或回滚时，先读部署说明及其引用的脚本；'
+                 '登记不代表已验证，执行有外部影响的操作须有明确授权。')
+    else:
+        base += ' 部署说明尚未登记；先核实现有文档与脚本，缺失或未测范围须如实说明。'
     inherited = inherited_rules(repo)
     if inherited:
         base += ' 上层继承规则须先读：' + '、'.join(item['path'] for item in inherited) + '。'
@@ -808,7 +864,9 @@ def document_status(repo: Repo) -> dict:
         mapping = json_object(raw, '资料映射')
         if mapping.get('project') != str(repo.root):
             raise ProjectError('资料映射与选定项目不匹配。')
-        documents['roles'] = mapping['roles']
+        for role, paths in mapping['roles'].items():
+            if role in documents['roles']:
+                documents['roles'][role] = paths
         stale = [name for name, sha in mapping.get('sources', {}).items()
                  if digest(read_optional(repo.root, name)) != sha]
         documents.update(mapping_state='stale' if stale else 'current', stale_sources=stale,
@@ -1010,7 +1068,7 @@ def verify(repo: Repo, client: str, profile: Path | None, apply: bool, expected_
 def status(repo: Repo) -> dict:
     registry, _ = read_registry(repo)
     clients = {item['client'] for item in registry['enrollments'].values() if item['enabled']}
-    docs = [PROJECT_OVERVIEW, PROJECT_RULES, PROJECT_TASKS]
+    docs = [PROJECT_OVERVIEW, PROJECT_RULES, PROJECT_TASKS, PROJECT_DEPLOYMENT]
     return {"status": "enrolled" if clients else "not_active", "project": str(repo.root), 'git_root': str(repo.git_root),
             "clients": sorted(clients), "work_memory": str(repo.note),
             'enrollments': registry['enrollments'], 'legacy_pending': bool(registry.get('legacy_pending') or registry.get('legacy_clients')),

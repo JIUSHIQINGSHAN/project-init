@@ -248,6 +248,16 @@ class ProjectScenarioTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), before)
         self.assertFalse((self.project / "docs/project").exists())
 
+    def test_generated_overview_links_to_reused_custom_development_doc(self):
+        development = self.write("CONTRIBUTING.md", "# Contributing\n\nRun the project checks.\n")
+
+        self.apply("prepare")
+
+        overview = (self.project / "docs/project/OVERVIEW.md").read_text(encoding="utf-8")
+        self.assertIn("[`CONTRIBUTING.md`](../../CONTRIBUTING.md)", overview)
+        self.assertTrue((self.project / "docs/project/../../CONTRIBUTING.md").resolve().is_file())
+        self.assertEqual((self.project / "docs/project/../../CONTRIBUTING.md").resolve(), development.resolve())
+
     def test_review_reuses_readme_contributing_and_custom_task_materials(self):
         self.write("README.md", "# Application\n\nExisting product scope.\n")
         self.write("CONTRIBUTING.md", "# Contributing\n\nExisting verification instructions.\n")
@@ -278,6 +288,72 @@ class ProjectScenarioTests(unittest.TestCase):
         self.assertEqual((self.project / "handbook/project.md").read_bytes(), original)
         self.assertFalse((self.project / "docs/project").exists())
         self.assertIn("handbook/project.md", self.cli("context")["context"])
+
+    def test_legacy_document_mapping_reports_missing_deployment_without_writes(self):
+        document = self.write("README.md", "# Existing project\n\nLegacy project overview.\n")
+        state = self.project / ".git/agent-suite-project"
+        state.mkdir()
+        mapping = {
+            "schema": 1, "project": str(self.project),
+            "roles": {"overview": ["README.md"], "development": [], "tasks": [], "rules": []},
+            "sources": {"README.md": hashlib.sha256(document.read_bytes()).hexdigest()},
+            "pending": [], "conflicts": [], "inherited_rules": {},
+        }
+        (state / "documents.json").write_bytes(json.dumps(mapping).encode("utf-8"))
+        before = self.snapshot()
+        status = self.cli("status")
+        self.assertEqual(status["documentation"]["roles"]["overview"], ["README.md"])
+        self.assertEqual(status["documentation"]["roles"]["deployment"], [])
+        self.assertIn("部署说明尚未登记", self.cli("context")["context"])
+        self.assertEqual(self.snapshot(), before)
+
+    def test_existing_deployment_guide_is_reused_without_duplicate_or_overwrite(self):
+        document = self.write("docs/deployment.md", "# Deployment\n\nRead scripts/release.py before release.\n")
+        original = document.read_bytes()
+        before = self.snapshot()
+        preview = self.cli("prepare")
+        self.assertEqual(preview["documentation"]["roles"]["deployment"], ["docs/deployment.md"])
+        self.assertNotIn(str(self.project / "docs/project/DEPLOYMENT.md"), preview["would_create"])
+        self.assertEqual(self.snapshot(), before)
+        self.cli("prepare", "--apply", "--plan-id", preview["plan_id"])
+        self.assertEqual(document.read_bytes(), original)
+        self.assertFalse((self.project / "docs/project/DEPLOYMENT.md").exists())
+        overview = (self.project / "docs/project/OVERVIEW.md").read_text(encoding="utf-8")
+        self.assertNotIn("[DEPLOYMENT.md](DEPLOYMENT.md)", overview)
+        self.assertIn("docs/deployment.md", self.cli("context")["context"])
+
+    def test_reviewed_custom_deployment_guide_tracks_script_evidence_and_drift(self):
+        document = self.write("ops/release.md", "# Release notes\n\nDeployment steps need review.\n")
+        script = self.write("scripts/release.py", "from pathlib import Path\nPath('DEPLOYMENT_RAN').touch()\n")
+        original_script = script.read_bytes()
+        source_hash = hashlib.sha256(original_script).hexdigest()
+        expected = "# Release\n\nScript: scripts/release.py. Read only; deployment has not been tested.\n"
+        review = self.review({"deployment": ["ops/release.md"]}, patches=[{
+            "path": "ops/release.md", "before_sha256": hashlib.sha256(document.read_bytes()).hexdigest(),
+            "text": expected,
+            "sources": [{"path": "scripts/release.py", "sha256": source_hash, "lines": [1, 2]}],
+        }], pending=["Target deployment and rollback remain unverified."])
+        before = self.snapshot()
+        preview = self.cli("prepare", "--review", str(review))
+        self.assertEqual(preview["documentation"]["roles"]["deployment"], ["ops/release.md"])
+        self.assertEqual(self.snapshot(), before)
+        self.cli("prepare", "--review", str(review), "--apply", "--plan-id", preview["plan_id"])
+        self.assertEqual(document.read_bytes(), expected.encode("utf-8"))
+        self.assertEqual(script.read_bytes(), original_script)
+        self.assertFalse((self.project / "docs/project").exists())
+        self.assertFalse((self.project / "DEPLOYMENT_RAN").exists())
+        self.assertIn("ops/release.md", self.cli("context")["context"])
+        self.apply("prepare")
+        script.write_bytes(original_script + b"# Changed since documentation review\n")
+        before_stale = self.snapshot()
+        status = self.cli("status")
+        self.assertEqual(status["documentation"]["mapping_state"], "stale")
+        self.assertIn("scripts/release.py", status["documentation"]["stale_sources"])
+        self.assertIn("stale", self.cli("context")["context"])
+        self.assertFalse(status["context_verified"])
+        self.assertEqual(self.snapshot(), before_stale)
+        self.apply("prepare")
+        self.assertEqual(self.cli("status")["documentation"]["mapping_state"], "stale")
 
     def test_review_applies_only_the_approved_document_patch(self):
         document = self.write("README.md", "# Application\n\nUsers can list tasks.\n")

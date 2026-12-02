@@ -95,6 +95,69 @@ class EntrypointTests(unittest.TestCase):
         self.assertTrue((self.project / "docs/project/OVERVIEW.md").is_file())
         self.assertFalse((self.project / ".claude").exists())
 
+    def test_prepare_offers_deployment_handoff_without_executing_scripts(self):
+        script = self.project / "deploy.py"
+        script.write_text("from pathlib import Path\nPath('DEPLOYMENT_RAN').touch()\n", encoding="utf-8")
+        before = self.snapshot()
+        preview = self.run_cli("prepare", "--project", self.project)
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        plan = json.loads(preview.stdout)
+        deployment = self.project / "docs/project/DEPLOYMENT.md"
+        self.assertIn(str(deployment), plan["would_create"])
+        self.assertEqual(self.snapshot(), before)
+        applied = self.run_cli("prepare", "--project", self.project, "--apply", "--plan-id", plan["plan_id"])
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        text = deployment.read_text(encoding="utf-8")
+        overview = (self.project / "docs/project/OVERVIEW.md").read_text(encoding="utf-8")
+        self.assertIn("[`docs/project/DEVELOPMENT.md`](DEVELOPMENT.md)", overview)
+        for heading in ("脚本入口与用途", "前置条件", "部署步骤与影响", "验证方法", "回滚方法", "证据与未确认事项"):
+            self.assertIn(heading, text)
+        self.assertIn("待补充", text)
+        self.assertIn("docs/project/DEPLOYMENT.md", (self.project / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertEqual(script.read_text(encoding="utf-8"),
+                         "from pathlib import Path\nPath('DEPLOYMENT_RAN').touch()\n")
+        self.assertFalse((self.project / "DEPLOYMENT_RAN").exists())
+        before_context = self.snapshot()
+        context = self.run_cli("context", "--project", self.project)
+        self.assertEqual(context.returncode, 0, context.stderr)
+        self.assertIn("docs/project/DEPLOYMENT.md", json.loads(context.stdout)["context"])
+        self.assertEqual(self.snapshot(), before_context)
+
+    def test_fresh_clone_reads_committed_deployment_guide_without_private_memory(self):
+        preview = self.run_cli("prepare", "--project", self.project)
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        applied = self.run_cli("prepare", "--project", self.project, "--apply",
+                               "--plan-id", json.loads(preview.stdout)["plan_id"])
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        status = self.run_cli("status", "--project", self.project)
+        self.assertEqual(status.returncode, 0, status.stderr)
+        Path(json.loads(status.stdout)["work_memory"]).write_text("PRIVATE_WORKTREE_ONLY\n", encoding="utf-8")
+        commands = (
+            ["git", "add", "AGENTS.md", "docs/project"],
+            ["git", "-c", "user.name=Entrypoint Test", "-c", "user.email=test@example.invalid",
+             "-c", f"core.hooksPath={self.root / 'disabled-hooks'}", "commit", "--quiet", "-m", "Project handoff docs"],
+            ["git", "clone", "--quiet", "--no-local", "--template=", str(self.project), str(self.root / "fresh-clone")],
+        )
+        for command in commands:
+            result = subprocess.run(command, cwd=self.project, env=self.env, capture_output=True,
+                                    text=True, encoding="utf-8", timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        clone = self.root / "fresh-clone"
+        self.assertTrue((clone / "docs/project/DEPLOYMENT.md").is_file())
+        before_context = self.snapshot()
+        context = self.run_cli("context", "--project", clone)
+        self.assertEqual(context.returncode, 0, context.stderr)
+        self.assertIn("docs/project/DEPLOYMENT.md", json.loads(context.stdout)["context"])
+        self.assertNotIn("PRIVATE_WORKTREE_ONLY", context.stdout)
+        clone_status = self.run_cli("status", "--project", clone)
+        self.assertEqual(clone_status.returncode, 0, clone_status.stderr)
+        record = json.loads(clone_status.stdout)
+        self.assertFalse(record["memory_exists"])
+        self.assertEqual(record["documentation"]["roles"]["deployment"], ["docs/project/DEPLOYMENT.md"])
+        self.assertEqual(record["documentation"]["file_states"]["docs/project/DEPLOYMENT.md"], "skeleton")
+        self.assertFalse(record["context_verified"])
+        self.assertEqual(self.snapshot(), before_context)
+
     def test_failed_project_preview_never_requests_confirmation(self):
         initialized = subprocess.run(
             ["git", "init", "--bare", "--quiet", "--template=", str(self.home)],
